@@ -25,11 +25,15 @@ export const tasks = sqliteTable("tasks", {
   title: text("title").notNull(),
   description: text("description").notNull(),
   agent: text("agent", { enum: ["codex", "claude"] }).notNull().default("codex"),
+  action: text("action", { enum: ["implement", "investigate", "review"] }).notNull().default("implement"),
+  model: text("model"),
+  reasoningEffort: text("reasoning_effort", { enum: ["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"] }),
   status: text("status", {
     enum: [
       "queued",
       "preparing",
       "implementing",
+      "investigating",
       "creating_pr",
       "reviewing",
       "ready",
@@ -41,6 +45,7 @@ export const tasks = sqliteTable("tasks", {
   worktreePath: text("worktree_path"),
   pullRequestUrl: text("pull_request_url"),
   error: text("error"),
+  startedAt: text("started_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
@@ -59,18 +64,26 @@ export const taskRepositories = sqliteTable("task_repositories", {
 export const agentExecutions = sqliteTable("agent_executions", {
   id: text("id").primaryKey(),
   taskId: text("task_id").notNull().references(() => tasks.id),
-  phase: text("phase", { enum: ["implementation", "review"] }).notNull(),
+  phase: text("phase", { enum: ["implementation", "investigation", "review"] }).notNull(),
+  model: text("model"),
+  reasoningEffort: text("reasoning_effort", { enum: ["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"] }),
   status: text("status", { enum: ["running", "succeeded", "failed"] }).notNull(),
   exitCode: integer("exit_code"),
   startedAt: text("started_at").notNull(),
   finishedAt: text("finished_at"),
 });
 
+export const agentModelCatalogs = sqliteTable("agent_model_catalogs", {
+  agent: text("agent", { enum: ["codex", "claude"] }).primaryKey(),
+  modelsJson: text("models_json").notNull(),
+  fetchedAt: text("fetched_at").notNull(),
+});
+
 export const taskLogs = sqliteTable("task_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   taskId: text("task_id").notNull().references(() => tasks.id),
   executionId: text("execution_id"),
-  phase: text("phase", { enum: ["implementation", "review", "system"] }).notNull(),
+  phase: text("phase", { enum: ["implementation", "investigation", "review", "system"] }).notNull(),
   stream: text("stream", { enum: ["stdout", "stderr", "system"] }).notNull(),
   message: text("message").notNull(),
   createdAt: text("created_at").notNull(),

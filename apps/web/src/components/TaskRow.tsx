@@ -10,8 +10,15 @@ export function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
         <span>{task.projectName}</span>
       </div>
       <div className="task-title">{task.title}</div>
-      <div className="task-agent">{task.agent === "codex" ? "Codex" : "Claude"}</div>
+      <div className="task-agent">
+        <span>{formatAction(task.action)}</span>
+        <small>{[task.agent === "codex" ? "Codex" : "Claude", task.model, task.reasoningEffort].filter(Boolean).join(" · ")}</small>
+      </div>
       <StatusBadge status={task.status} />
     </button>
   );
+}
+
+function formatAction(action: Task["action"]): string {
+  return action === "investigate" ? "Investigate" : action === "review" ? "Review" : "Implement";
 }

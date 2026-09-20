@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
-import type { AgentId, CreateProjectInput, CreateTaskInput, GitProviderId, UpdateProjectInput } from "@devoly/shared";
+import type { AgentId, CreateProjectInput, CreateTaskInput, CreateTasksInput, GitProviderId, ReasoningEffort, TaskAction, UpdateProjectInput, UpdateTaskInput } from "@devoly/shared";
 import { AppDatabase } from "./db/database.js";
 import { EventBus } from "./events.js";
 import { TaskScheduler } from "./orchestration/scheduler.js";
@@ -16,6 +16,7 @@ import { GitHubProvider } from "./providers/github.js";
 import { AzureReposProvider } from "./providers/azure-repos.js";
 import { GitLabProvider } from "./providers/gitlab.js";
 import { NativeGitWorkspace } from "./providers/native-git.js";
+import { AgentModelCatalogService, MODEL_CATALOG_MAX_AGE_MS } from "./providers/model-catalog.js";
 import type { GitProvider } from "./providers/git.js";
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
@@ -31,8 +32,13 @@ const github = new GitHubProvider();
 const azure = new AzureReposProvider();
 const gitlab = new GitLabProvider();
 const nativeGit = new NativeGitWorkspace();
+const agents = { codex, claude };
+const modelCatalogs = new AgentModelCatalogService(database, agents);
+modelCatalogs.refreshStaleInBackground();
+const modelRefreshTimer = setInterval(() => modelCatalogs.refreshStaleInBackground(), Math.min(MODEL_CATALOG_MAX_AGE_MS, 60 * 60 * 1_000));
+modelRefreshTimer.unref();
 const gitProviders: Record<GitProviderId, GitProvider> = { github, azure, gitlab };
-const runner = new TaskRunner(database, events, { codex, claude }, nativeGit, gitProviders);
+const runner = new TaskRunner(database, events, agents, nativeGit, gitProviders);
 const scheduler = new TaskScheduler(database, runner, Number(process.env.DEVOLY_MAX_PARALLEL ?? 4));
 
 const app = Fastify({ logger: true });
@@ -47,6 +53,17 @@ app.get("/api/system", async () => ({
   azure: await azure.checkAuthentication(),
   gitlab: await gitlab.checkAuthentication(),
 }));
+
+app.get("/api/agents/models", async () => modelCatalogs.list());
+
+app.post<{ Params: { agent: string } }>("/api/agents/:agent/models/refresh", async (request, reply) => {
+  if (!isAgentId(request.params.agent)) return reply.code(404).send({ message: "Agent not found" });
+  try {
+    return await modelCatalogs.refresh(request.params.agent);
+  } catch (error) {
+    return reply.code(503).send({ message: error instanceof Error ? error.message : String(error) });
+  }
+});
 
 app.get("/api/projects", async () => database.listProjects());
 
@@ -78,6 +95,55 @@ app.get<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => 
   return task ?? reply.code(404).send({ message: "Task not found" });
 });
 
+app.put<{ Params: { id: string }; Body: UpdateTaskInput }>("/api/tasks/:id", async (request, reply) => {
+  const existing = database.getTask(request.params.id);
+  if (!existing) return reply.code(404).send({ message: "Task not found" });
+  if (existing.status !== "queued" || existing.startedAt !== null) {
+    return reply.code(409).send({ message: "Only tasks that have not been started can be edited" });
+  }
+
+  const { projectId, description } = request.body ?? {};
+  if (!projectId || !description?.trim()) {
+    return reply.code(400).send({ message: "Project and ticket description are required" });
+  }
+  const project = database.getProject(projectId);
+  if (!project) return reply.code(400).send({ message: "Project not found" });
+
+  try {
+    const input = await normalizeTaskInput(request.body, project.defaultAgent);
+    const task = database.updateQueuedTask(request.params.id, input);
+    return task ?? reply.code(409).send({ message: "Task already started and can no longer be edited" });
+  } catch (error) {
+    return reply.code(400).send({ message: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.delete<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => {
+  const existing = database.getTask(request.params.id);
+  if (!existing) return reply.code(404).send({ message: "Task not found" });
+  if (existing.status !== "queued" || existing.startedAt !== null || !database.deleteQueuedTask(request.params.id)) {
+    return reply.code(409).send({ message: "Only tasks that have not been started can be deleted" });
+  }
+  return { deleted: true };
+});
+
+app.post<{ Params: { id: string } }>("/api/tasks/:id/convert-to-implementation", async (request, reply) => {
+  const source = database.getTask(request.params.id);
+  if (!source) return reply.code(404).send({ message: "Task not found" });
+  if (source.action !== "investigate" || source.status !== "ready") {
+    return reply.code(409).send({ message: "Only completed investigations can be converted" });
+  }
+  return reply.code(201).send(database.createTask({
+    projectId: source.projectId,
+    title: source.title,
+    description: source.description,
+    agent: source.agent,
+    action: "implement",
+    model: source.model,
+    reasoningEffort: source.reasoningEffort,
+  }));
+});
+
 app.post<{ Body: CreateTaskInput }>("/api/tasks", async (request, reply) => {
   const { projectId, description, title } = request.body ?? {};
   if (!projectId || !description?.trim()) {
@@ -87,8 +153,35 @@ app.post<{ Body: CreateTaskInput }>("/api/tasks", async (request, reply) => {
   if (!project) {
     return reply.code(400).send({ message: "Project not found" });
   }
-  const agent = isAgentId(request.body.agent) ? request.body.agent : project.defaultAgent;
-  return reply.code(201).send(database.createTask({ projectId, description, title, agent }));
+  try {
+    const task = await normalizeTaskInput({ ...request.body, projectId, description, title }, project.defaultAgent);
+    return reply.code(201).send(database.createTask(task));
+  } catch (error) {
+    return reply.code(400).send({ message: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.post<{ Body: CreateTasksInput }>("/api/tasks/batch", async (request, reply) => {
+  const inputs = request.body?.tasks;
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    return reply.code(400).send({ message: "Add at least one task" });
+  }
+  if (inputs.length > 50) return reply.code(400).send({ message: "A batch can contain at most 50 tasks" });
+
+  const normalized: CreateTaskInput[] = [];
+  for (const [index, input] of inputs.entries()) {
+    if (!input.projectId || !input.description?.trim()) {
+      return reply.code(400).send({ message: `Task ${index + 1} needs a project and ticket description` });
+    }
+    const project = database.getProject(input.projectId);
+    if (!project) return reply.code(400).send({ message: `Task ${index + 1} project was not found` });
+    try {
+      normalized.push(await normalizeTaskInput(input, project.defaultAgent));
+    } catch (error) {
+      return reply.code(400).send({ message: `Task ${index + 1}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+  return reply.code(201).send(database.createTasks({ tasks: normalized }));
 });
 
 app.post("/api/tasks/start-all", async () => scheduler.startAll());
@@ -126,6 +219,38 @@ await app.listen({ port, host: process.env.HOST ?? "127.0.0.1" });
 
 function isAgentId(value: unknown): value is AgentId {
   return value === "codex" || value === "claude";
+}
+
+const reasoningEfforts = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]);
+const taskActions = new Set<TaskAction>(["implement", "investigate", "review"]);
+
+async function normalizeTaskInput(input: CreateTaskInput, defaultAgent: AgentId): Promise<CreateTaskInput> {
+  const agent = isAgentId(input.agent) ? input.agent : defaultAgent;
+  const action = taskActions.has(input.action as TaskAction) ? input.action as TaskAction : "implement";
+  const model = typeof input.model === "string" && input.model.trim() ? input.model.trim() : null;
+  const reasoningEffort = input.reasoningEffort == null ? null : input.reasoningEffort;
+  if (reasoningEffort && !reasoningEfforts.has(reasoningEffort)) throw new Error("Reasoning effort is invalid");
+
+  if (model || reasoningEffort) {
+    const catalog = await modelCatalogs.get(agent);
+    const selected = model
+      ? catalog.models.find((item) => item.id === model)
+      : catalog.models.find((item) => item.isDefault);
+    if (model && catalog.models.length > 0 && !selected) throw new Error(`${model} is not available for ${agent}`);
+    if (reasoningEffort && selected?.supportedEfforts.length && !selected.supportedEfforts.includes(reasoningEffort)) {
+      throw new Error(`${reasoningEffort} effort is not supported by ${selected.name}`);
+    }
+  }
+
+  return {
+    projectId: input.projectId,
+    title: input.title,
+    description: input.description.trim(),
+    agent,
+    action,
+    model,
+    reasoningEffort,
+  };
 }
 
 async function normalizeProjectInput(input: CreateProjectInput | UpdateProjectInput | undefined): Promise<UpdateProjectInput> {

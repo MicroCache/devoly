@@ -9,7 +9,7 @@ import { TaskRow } from "../components/TaskRow";
 
 const groups: Array<{ title: string; statuses: TaskStatus[] }> = [
   { title: "Needs you", statuses: ["needs_attention", "failed"] },
-  { title: "Running", statuses: ["preparing", "implementing", "creating_pr", "reviewing"] },
+  { title: "Running", statuses: ["preparing", "implementing", "investigating", "creating_pr", "reviewing"] },
   { title: "Ready", statuses: ["ready"] },
   { title: "Queued", statuses: ["queued"] },
 ];
@@ -19,7 +19,7 @@ export function WorkPage() {
   const { data: tasks = [], isLoading, error } = useQuery({ queryKey: ["tasks"], queryFn: api.tasks });
   const [addOpen, setAddOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
-  const queuedCount = tasks.filter((task) => task.status === "queued").length;
+  const queuedCount = tasks.filter((task) => task.status === "queued" && task.startedAt === null).length;
   const start = useMutation({
     mutationFn: api.startAll,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tasks"] }),
@@ -37,7 +37,7 @@ export function WorkPage() {
           <Typography color="text.secondary">{tasks.length} task{tasks.length === 1 ? "" : "s"}</Typography>
         </div>
         <Stack direction="row" spacing={1}>
-          <Button variant="outlined" onClick={() => setAddOpen(true)}>+ Add task</Button>
+          <Button variant="outlined" onClick={() => setAddOpen(true)}>+ Add tasks</Button>
           <Button variant="contained" onClick={() => start.mutate()} disabled={queuedCount === 0 || start.isPending}>
             Start all {queuedCount > 0 ? `(${queuedCount})` : ""}
           </Button>
@@ -50,7 +50,7 @@ export function WorkPage() {
       {!isLoading && tasks.length === 0 && (
         <div className="empty-state">
           <Typography>No tasks queued.</Typography>
-          <Button onClick={() => setAddOpen(true)}>Add your first task</Button>
+          <Button onClick={() => setAddOpen(true)}>Add tasks</Button>
         </div>
       )}
       {grouped.map((group) => group.tasks.length > 0 && (

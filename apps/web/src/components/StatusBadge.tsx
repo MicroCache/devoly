@@ -4,6 +4,7 @@ const labels: Record<TaskStatus, string> = {
   queued: "Queued",
   preparing: "Preparing",
   implementing: "Implementing",
+  investigating: "Investigating",
   creating_pr: "Creating PR",
   reviewing: "Reviewing",
   ready: "Ready",

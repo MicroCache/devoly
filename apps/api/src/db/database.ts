@@ -1,11 +1,14 @@
 import Database from "better-sqlite3";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type {
+  AgentId,
   AgentExecution,
+  AgentModel,
   AgentPhase,
   CreateProjectInput,
   CreateTaskInput,
+  CreateTasksInput,
   Project,
   ProjectRepository,
   Task,
@@ -14,10 +17,12 @@ import type {
   TaskRepositoryRun,
   TaskStatus,
   UpdateProjectInput,
+  UpdateTaskInput,
 } from "@devoly/shared";
 import { nanoid } from "nanoid";
 import {
   agentExecutions,
+  agentModelCatalogs,
   projectRepositories,
   projects,
   taskLogs,
@@ -61,11 +66,15 @@ export class AppDatabase {
         title TEXT NOT NULL,
         description TEXT NOT NULL,
         agent TEXT NOT NULL DEFAULT 'codex',
+        action TEXT NOT NULL DEFAULT 'implement',
+        model TEXT,
+        reasoning_effort TEXT,
         status TEXT NOT NULL DEFAULT 'queued',
         branch TEXT,
         worktree_path TEXT,
         pull_request_url TEXT,
         error TEXT,
+        started_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -83,10 +92,17 @@ export class AppDatabase {
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id),
         phase TEXT NOT NULL,
+        model TEXT,
+        reasoning_effort TEXT,
         status TEXT NOT NULL,
         exit_code INTEGER,
         started_at TEXT NOT NULL,
         finished_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS agent_model_catalogs (
+        agent TEXT PRIMARY KEY,
+        models_json TEXT NOT NULL,
+        fetched_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS task_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +119,12 @@ export class AppDatabase {
     `);
     this.ensureColumn("projects", "default_agent", "TEXT NOT NULL DEFAULT 'codex'");
     this.ensureColumn("tasks", "agent", "TEXT NOT NULL DEFAULT 'codex'");
+    this.ensureColumn("tasks", "action", "TEXT NOT NULL DEFAULT 'implement'");
+    this.ensureColumn("tasks", "model", "TEXT");
+    this.ensureColumn("tasks", "reasoning_effort", "TEXT");
+    this.ensureColumn("tasks", "started_at", "TEXT");
+    this.ensureColumn("agent_executions", "model", "TEXT");
+    this.ensureColumn("agent_executions", "reasoning_effort", "TEXT");
     this.sqlite.exec(`
       INSERT INTO project_repositories (id, project_id, name, repository_path, base_branch, provider)
       SELECT 'legacy-' || id, id, name, repository_path, base_branch, provider
@@ -234,24 +256,55 @@ export class AppDatabase {
   }
 
   createTask(input: CreateTaskInput): Task {
-    const now = new Date().toISOString();
+    return this.createTasks({ tasks: [input] })[0]!;
+  }
+
+  createTasks(input: CreateTasksInput): Task[] {
+    const rows = input.tasks.map((task, index): TaskRow => {
+      const now = new Date(Date.now() + index).toISOString();
+      const firstLine = task.description.split("\n").find((line) => line.trim())?.trim() ?? "Untitled task";
+      return {
+        id: nanoid(),
+        projectId: task.projectId,
+        title: task.title?.trim() || firstLine.slice(0, 120),
+        description: task.description.trim(),
+        agent: task.agent,
+        action: task.action ?? "implement",
+        model: task.model ?? null,
+        reasoningEffort: task.reasoningEffort ?? null,
+        status: "queued",
+        branch: null,
+        worktreePath: null,
+        pullRequestUrl: null,
+        error: null,
+        startedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+    this.sqlite.transaction(() => {
+      for (const row of rows) this.db.insert(tasks).values(row).run();
+    })();
+    return rows.map((row) => this.getTask(row.id)!);
+  }
+
+  updateQueuedTask(id: string, input: UpdateTaskInput): Task | undefined {
     const firstLine = input.description.split("\n").find((line) => line.trim())?.trim() ?? "Untitled task";
-    const row: TaskRow = {
-      id: nanoid(),
+    const result = this.db.update(tasks).set({
       projectId: input.projectId,
       title: input.title?.trim() || firstLine.slice(0, 120),
       description: input.description.trim(),
       agent: input.agent,
-      status: "queued",
-      branch: null,
-      worktreePath: null,
-      pullRequestUrl: null,
-      error: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.db.insert(tasks).values(row).run();
-    return this.getTask(row.id)!;
+      action: input.action ?? "implement",
+      model: input.model ?? null,
+      reasoningEffort: input.reasoningEffort ?? null,
+      updatedAt: new Date().toISOString(),
+    }).where(and(eq(tasks.id, id), eq(tasks.status, "queued"), isNull(tasks.startedAt))).run();
+    return result.changes > 0 ? this.getTask(id) : undefined;
+  }
+
+  deleteQueuedTask(id: string): boolean {
+    return this.db.delete(tasks).where(and(eq(tasks.id, id), eq(tasks.status, "queued"), isNull(tasks.startedAt))).run().changes > 0;
   }
 
   updateTask(id: string, values: Partial<Pick<TaskRow, "status" | "branch" | "worktreePath" | "pullRequestUrl" | "error">>): Task {
@@ -280,11 +333,16 @@ export class AppDatabase {
   }
 
   getQueuedTasks(): Task[] {
-    return this.listTasks().filter((task) => task.status === "queued").reverse();
+    return this.listTasks().filter((task) => task.status === "queued" && task.startedAt === null).reverse();
+  }
+
+  lockQueuedTask(id: string): boolean {
+    return this.db.update(tasks).set({ startedAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+      .where(and(eq(tasks.id, id), eq(tasks.status, "queued"), isNull(tasks.startedAt))).run().changes > 0;
   }
 
   reconcileInterruptedTasks(): void {
-    const active: TaskStatus[] = ["preparing", "implementing", "creating_pr", "reviewing"];
+    const active: TaskStatus[] = ["preparing", "implementing", "investigating", "creating_pr", "reviewing"];
     this.db.update(tasks).set({
       status: "needs_attention",
       error: "Devoly restarted while this task was running. Inspect the worktrees before continuing.",
@@ -293,11 +351,13 @@ export class AppDatabase {
     this.db.update(agentExecutions).set({
       status: "failed", finishedAt: new Date().toISOString(),
     }).where(eq(agentExecutions.status, "running")).run();
+    this.db.update(tasks).set({ startedAt: null, updatedAt: new Date().toISOString() })
+      .where(eq(tasks.status, "queued")).run();
   }
 
-  startExecution(taskId: string, phase: AgentPhase): AgentExecution {
+  startExecution(taskId: string, phase: AgentPhase, model: string | null, reasoningEffort: AgentExecution["reasoningEffort"]): AgentExecution {
     const execution: AgentExecution = {
-      id: nanoid(), taskId, phase, status: "running", exitCode: null,
+      id: nanoid(), taskId, phase, model, reasoningEffort, status: "running", exitCode: null,
       startedAt: new Date().toISOString(), finishedAt: null,
     };
     this.db.insert(agentExecutions).values(execution).run();
@@ -326,6 +386,21 @@ export class AppDatabase {
     return { ...task, executions, logs, repositoryRuns: this.listTaskRepositoryRuns(id) };
   }
 
+  getAgentModelCatalog(agent: AgentId): { models: AgentModel[]; fetchedAt: string } | undefined {
+    const row = this.db.select().from(agentModelCatalogs).where(eq(agentModelCatalogs.agent, agent)).get();
+    if (!row) return undefined;
+    try {
+      return { models: JSON.parse(row.modelsJson) as AgentModel[], fetchedAt: row.fetchedAt };
+    } catch {
+      return undefined;
+    }
+  }
+
+  saveAgentModelCatalog(agent: AgentId, models: AgentModel[], fetchedAt = new Date().toISOString()): void {
+    this.db.insert(agentModelCatalogs).values({ agent, modelsJson: JSON.stringify(models), fetchedAt })
+      .onConflictDoUpdate({ target: agentModelCatalogs.agent, set: { modelsJson: JSON.stringify(models), fetchedAt } }).run();
+  }
+
   private toProject(row: ProjectRow): Project {
     const repositories = this.db.select().from(projectRepositories)
       .where(eq(projectRepositories.projectId, row.id)).orderBy(asc(projectRepositories.name)).all();
@@ -336,7 +411,7 @@ export class AppDatabase {
     return { ...row, projectName };
   }
 
-  private ensureColumn(table: "projects" | "tasks", column: string, definition: string): void {
+  private ensureColumn(table: "projects" | "tasks" | "agent_executions", column: string, definition: string): void {
     const columns = this.sqlite.pragma(`table_info(${table})`) as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) {
       this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);

@@ -6,7 +6,7 @@ import { AppDatabase } from "../db/database.js";
 import { EventBus } from "../events.js";
 import type { AgentProvider } from "../providers/agent.js";
 import type { GitProvider, GitWorkspace } from "../providers/git.js";
-import { implementationPrompt, reviewPrompt } from "./prompts.js";
+import { implementationPrompt, investigationPrompt, reviewPrompt, taskReviewPrompt } from "./prompts.js";
 
 function safeName(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "repository";
@@ -30,33 +30,57 @@ export class TaskRunner {
       const agent = this.agents[task.agent];
       if (!agent) throw new Error(`Agent ${task.agent} is not configured`);
 
+      this.updateTask(taskId, { status: "preparing", error: null });
+
       const agentStatus = await agent.checkAvailability();
       if (!agentStatus.available) throw new Error(`${agent.name} is unavailable: ${agentStatus.detail}`);
-      for (const providerId of new Set(project.repositories.map((repository) => repository.provider))) {
-        const provider = this.gitProviders[providerId];
-        if (!provider) throw new Error(`Git provider ${providerId} is not configured`);
-        const providerStatus = await provider.checkAuthentication();
-        if (!providerStatus.available) throw new Error(`${provider.name} is unavailable: ${providerStatus.detail}`);
+      if (task.action === "implement") {
+        for (const providerId of new Set(project.repositories.map((repository) => repository.provider))) {
+          const provider = this.gitProviders[providerId];
+          if (!provider) throw new Error(`Git provider ${providerId} is not configured`);
+          const providerStatus = await provider.checkAuthentication();
+          if (!providerStatus.available) throw new Error(`${provider.name} is unavailable: ${providerStatus.detail}`);
+        }
       }
 
-      this.updateTask(taskId, { status: "preparing", error: null });
       const taskWorkspace = join(homedir(), ".devoly", "tasks", safeName(project.name), task.id);
       await mkdir(taskWorkspace, { recursive: true });
-      this.systemLog(taskId, `Preparing ${project.repositories.length} isolated repository worktree${project.repositories.length === 1 ? "" : "s"}`);
+      const readOnly = task.action !== "implement";
+      this.systemLog(taskId, `Preparing ${project.repositories.length} isolated ${readOnly ? "read-only " : ""}repository worktree${project.repositories.length === 1 ? "" : "s"}`);
 
       const repositoryRuns: TaskRepositoryRun[] = [];
       for (const repository of project.repositories) {
         const worktreePath = join(taskWorkspace, `${safeName(repository.name)}-${repository.id.slice(0, 5)}`);
-        const worktree = await this.git.prepareWorktree(repository, task, worktreePath);
+        const worktree = readOnly
+          ? await this.git.prepareReadOnlyWorktree(repository, worktreePath)
+          : await this.git.prepareWorktree(repository, task, worktreePath);
         repositoryRuns.push(this.database.createTaskRepositoryRun(task.id, repository, worktree.branch, worktree.path));
         this.systemLog(taskId, `${repository.name} worktree ready from ${repository.baseBranch}`);
       }
       const firstRun = repositoryRuns[0];
       task = this.updateTask(taskId, { branch: firstRun.branch, worktreePath: taskWorkspace });
 
+      if (task.action === "investigate") {
+        this.updateTask(taskId, { status: "investigating" });
+        this.systemLog(taskId, `Starting one read-only ${this.agentLabel(agent, task)} investigation across all repositories`);
+        await this.executeAgent(agent, task, "investigation", taskWorkspace, investigationPrompt(project, task, repositoryRuns), true);
+        this.updateTask(taskId, { status: "ready", error: null });
+        this.systemLog(taskId, "Investigation and proposed implementation plan completed; no files changed and no pull request created");
+        return;
+      }
+
+      if (task.action === "review") {
+        this.updateTask(taskId, { status: "reviewing" });
+        this.systemLog(taskId, `Starting one read-only ${this.agentLabel(agent, task)} review across all repositories`);
+        await this.executeAgent(agent, task, "review", taskWorkspace, taskReviewPrompt(project, task, repositoryRuns), true);
+        this.updateTask(taskId, { status: "ready", error: null });
+        this.systemLog(taskId, "Read-only review completed; no files changed and no pull request created");
+        return;
+      }
+
       this.updateTask(taskId, { status: "implementing" });
-      this.systemLog(taskId, `Starting one ${agent.name} implementation session across all repositories`);
-      await this.executeAgent(agent, task, "implementation", taskWorkspace, implementationPrompt(project, task, repositoryRuns));
+      this.systemLog(taskId, `Starting one ${this.agentLabel(agent, task)} implementation session across all repositories`);
+      await this.executeAgent(agent, task, "implementation", taskWorkspace, implementationPrompt(project, task, repositoryRuns), false);
 
       this.updateTask(taskId, { status: "creating_pr" });
       this.systemLog(taskId, "Implementation finished; publishing each changed repository");
@@ -65,8 +89,8 @@ export class TaskRunner {
 
       task = this.requireTask(taskId);
       this.updateTask(taskId, { status: "reviewing" });
-      this.systemLog(taskId, `Starting one fresh ${agent.name} review session across all repositories`);
-      await this.executeAgent(agent, task, "review", taskWorkspace, reviewPrompt(project, task, repositoryRuns));
+      this.systemLog(taskId, `Starting one fresh ${this.agentLabel(agent, task)} review session across all repositories`);
+      await this.executeAgent(agent, task, "review", taskWorkspace, reviewPrompt(project, task, repositoryRuns), false);
       const improved = await this.publishChanges(project, task, repositoryRuns, true);
       this.systemLog(taskId, improved > 0
         ? `Review improvements pushed in ${improved} repositor${improved === 1 ? "y" : "ies"}`
@@ -113,8 +137,8 @@ export class TaskRunner {
     return published;
   }
 
-  private async executeAgent(agent: AgentProvider, task: Task, phase: AgentPhase, cwd: string, prompt: string): Promise<void> {
-    const execution = this.database.startExecution(task.id, phase);
+  private async executeAgent(agent: AgentProvider, task: Task, phase: AgentPhase, cwd: string, prompt: string, readOnly: boolean): Promise<void> {
+    const execution = this.database.startExecution(task.id, phase, task.model, task.reasoningEffort);
     const write = (stream: "stdout" | "stderr", chunk: string) => {
       const log = this.database.addLog({ taskId: task.id, executionId: execution.id, phase, stream, message: chunk });
       this.events.publish({ type: "task.log", log });
@@ -122,7 +146,7 @@ export class TaskRunner {
     let exitCode = 1;
     try {
       const result = await agent.execute({
-        cwd, phase, prompt,
+        cwd, phase, prompt, model: task.model, reasoningEffort: task.reasoningEffort, readOnly,
         onStdout: (chunk) => write("stdout", chunk),
         onStderr: (chunk) => write("stderr", chunk),
       });
@@ -137,6 +161,11 @@ export class TaskRunner {
     const task = this.database.getTask(id);
     if (!task) throw new Error(`Task ${id} was not found`);
     return task;
+  }
+
+  private agentLabel(agent: AgentProvider, task: Task): string {
+    const options = [task.model, task.reasoningEffort].filter(Boolean).join(" · ");
+    return options ? `${agent.name} (${options})` : agent.name;
   }
 
   private updateTask(id: string, values: Parameters<AppDatabase["updateTask"]>[1]): Task {

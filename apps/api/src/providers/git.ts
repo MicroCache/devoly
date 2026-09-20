@@ -15,6 +15,7 @@ export interface CreatePullRequestInput {
 
 export interface GitWorkspace {
   prepareWorktree(repository: ProjectRepository, task: Task, worktreePath: string): Promise<PreparedWorktree>;
+  prepareReadOnlyWorktree(repository: ProjectRepository, worktreePath: string): Promise<PreparedWorktree>;
   hasChanges(worktreePath: string): Promise<boolean>;
   commitAndPushIfChanged(worktreePath: string, branch: string, message: string): Promise<boolean>;
 }

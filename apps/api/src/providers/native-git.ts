@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ProjectRepository, Task } from "@devoly/shared";
-import { requireSuccess } from "../processes/command.js";
+import { requireSuccess, runCommand } from "../processes/command.js";
 import type { GitWorkspace, PreparedWorktree } from "./git.js";
 
 function ticketKey(task: Task): string {
@@ -24,6 +24,21 @@ export class NativeGitWorkspace implements GitWorkspace {
       { cwd: repository.repositoryPath },
     );
     return { path: worktreePath, branch };
+  }
+
+  async prepareReadOnlyWorktree(repository: ProjectRepository, worktreePath: string): Promise<PreparedWorktree> {
+    await requireSuccess("git", ["rev-parse", "--is-inside-work-tree"], { cwd: repository.repositoryPath });
+    const remoteRef = `refs/remotes/origin/${repository.baseBranch}`;
+    const remoteExists = await runCommand("git", ["show-ref", "--verify", "--quiet", remoteRef], { cwd: repository.repositoryPath });
+    const sourceRef = remoteExists.exitCode === 0 ? remoteRef : repository.baseBranch;
+    await requireSuccess("git", ["rev-parse", "--verify", sourceRef], { cwd: repository.repositoryPath });
+    await mkdir(dirname(worktreePath), { recursive: true });
+    await requireSuccess(
+      "git",
+      ["worktree", "add", "--detach", worktreePath, sourceRef],
+      { cwd: repository.repositoryPath },
+    );
+    return { path: worktreePath, branch: repository.baseBranch };
   }
 
   async hasChanges(worktreePath: string): Promise<boolean> {

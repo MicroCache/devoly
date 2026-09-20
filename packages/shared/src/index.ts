@@ -2,6 +2,7 @@ export const taskStatuses = [
   "queued",
   "preparing",
   "implementing",
+  "investigating",
   "creating_pr",
   "reviewing",
   "ready",
@@ -10,9 +11,27 @@ export const taskStatuses = [
 ] as const;
 
 export type TaskStatus = (typeof taskStatuses)[number];
-export type AgentPhase = "implementation" | "review";
+export type AgentPhase = "implementation" | "investigation" | "review";
 export type AgentId = "codex" | "claude";
+export type TaskAction = "implement" | "investigate" | "review";
 export type GitProviderId = "github" | "azure" | "gitlab";
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "ultracode";
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  defaultEffort: ReasoningEffort | null;
+  supportedEfforts: ReasoningEffort[];
+  isDefault: boolean;
+}
+
+export interface AgentModelCatalog {
+  agent: AgentId;
+  models: AgentModel[];
+  fetchedAt: string;
+  stale: boolean;
+  error?: string;
+}
 
 export interface ProjectRepository {
   id: string;
@@ -38,11 +57,15 @@ export interface Task {
   title: string;
   description: string;
   agent: AgentId;
+  action: TaskAction;
+  model: string | null;
+  reasoningEffort: ReasoningEffort | null;
   status: TaskStatus;
   branch: string | null;
   worktreePath: string | null;
   pullRequestUrl: string | null;
   error: string | null;
+  startedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,6 +74,8 @@ export interface AgentExecution {
   id: string;
   taskId: string;
   phase: AgentPhase;
+  model: string | null;
+  reasoningEffort: ReasoningEffort | null;
   status: "running" | "succeeded" | "failed";
   exitCode: number | null;
   startedAt: string;
@@ -92,6 +117,15 @@ export interface CreateTaskInput {
   title?: string;
   description: string;
   agent: AgentId;
+  action?: TaskAction;
+  model?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+}
+
+export type UpdateTaskInput = CreateTaskInput;
+
+export interface CreateTasksInput {
+  tasks: CreateTaskInput[];
 }
 
 export interface TaskRepositoryRun {

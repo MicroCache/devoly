@@ -11,7 +11,7 @@ pnpm dev
 
 Open <http://localhost:4050>. The API listens on port `4051` in development.
 
-The first vertical release supports Codex, Claude, GitHub, Azure Repos, and GitLab. A project may contain one or more local repositories, including repositories hosted by different providers. Devoly detects the provider from each repository's `origin`. Paste tickets on Work, choose an agent, and press **Start all**. Up to four tickets run concurrently, but each ticket uses one agent session across all of its isolated repository worktrees. Every changed repository receives its own PR/MR, followed by one fresh cross-repository review session.
+The first vertical release supports Codex, Claude, GitHub, Azure Repos, and GitLab. A project may contain one or more local repositories, including repositories hosted by different providers. Devoly detects the provider from each repository's `origin`. Paste tickets on Work, choose an action, agent, model, and effort, then press **Start all**. Implement tasks create branches and PRs/MRs; Investigate and Review tasks run in enforced read-only mode and never publish changes. Model catalogs are cached in SQLite and refreshed daily. Up to four tickets run concurrently, but each ticket uses one agent session across all of its isolated repository worktrees. Every repository changed by an Implement task receives its own PR/MR, followed by one fresh cross-repository review session using the same task selection.
 
 Repository paths are local absolute paths, for example `/Users/you/work/accountitz`. When running natively, Devoly accesses them directly. Docker Compose mounts your home directory at the same absolute path, so you enter the same path in the UI and Codex works on the real local repository through an isolated worktree.
 

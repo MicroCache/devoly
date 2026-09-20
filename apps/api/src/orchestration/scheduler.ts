@@ -14,7 +14,7 @@ export class TaskScheduler {
 
   startAll(): { queued: number; running: number } {
     for (const task of this.database.getQueuedTasks()) {
-      if (!this.scheduled.has(task.id)) {
+      if (!this.scheduled.has(task.id) && this.database.lockQueuedTask(task.id)) {
         this.scheduled.add(task.id);
         this.pending.push(task.id);
       }
