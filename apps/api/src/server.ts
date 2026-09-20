@@ -1,0 +1,164 @@
+import { access, mkdir, realpath } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import cors from "@fastify/cors";
+import fastifyStatic from "@fastify/static";
+import Fastify from "fastify";
+import type { AgentId, CreateProjectInput, CreateTaskInput, GitProviderId, UpdateProjectInput } from "@devoly/shared";
+import { AppDatabase } from "./db/database.js";
+import { EventBus } from "./events.js";
+import { TaskScheduler } from "./orchestration/scheduler.js";
+import { TaskRunner } from "./orchestration/task-runner.js";
+import { requireSuccess } from "./processes/command.js";
+import { CodexAgentProvider } from "./providers/codex.js";
+import { ClaudeAgentProvider } from "./providers/claude.js";
+import { GitHubProvider } from "./providers/github.js";
+import { AzureReposProvider } from "./providers/azure-repos.js";
+import { GitLabProvider } from "./providers/gitlab.js";
+import { NativeGitWorkspace } from "./providers/native-git.js";
+import type { GitProvider } from "./providers/git.js";
+
+const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+const dataDirectory = process.env.DEVOLY_DATA_DIR ?? resolve(moduleDirectory, "../../../.devoly-data");
+await mkdir(dataDirectory, { recursive: true });
+
+const database = new AppDatabase(resolve(dataDirectory, "devoly.db"));
+database.reconcileInterruptedTasks();
+const events = new EventBus();
+const codex = new CodexAgentProvider();
+const claude = new ClaudeAgentProvider();
+const github = new GitHubProvider();
+const azure = new AzureReposProvider();
+const gitlab = new GitLabProvider();
+const nativeGit = new NativeGitWorkspace();
+const gitProviders: Record<GitProviderId, GitProvider> = { github, azure, gitlab };
+const runner = new TaskRunner(database, events, { codex, claude }, nativeGit, gitProviders);
+const scheduler = new TaskScheduler(database, runner, Number(process.env.DEVOLY_MAX_PARALLEL ?? 4));
+
+const app = Fastify({ logger: true });
+await app.register(cors, { origin: true });
+
+app.get("/api/health", async () => ({ ok: true }));
+
+app.get("/api/system", async () => ({
+  codex: await codex.checkAvailability(),
+  claude: await claude.checkAvailability(),
+  github: await github.checkAuthentication(),
+  azure: await azure.checkAuthentication(),
+  gitlab: await gitlab.checkAuthentication(),
+}));
+
+app.get("/api/projects", async () => database.listProjects());
+
+app.post<{ Body: CreateProjectInput }>("/api/projects", async (request, reply) => {
+  try {
+    const input = await normalizeProjectInput(request.body);
+    return reply.code(201).send(database.createProject(input));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return reply.code(400).send({ message });
+  }
+});
+
+app.put<{ Params: { id: string }; Body: UpdateProjectInput }>("/api/projects/:id", async (request, reply) => {
+  if (!database.getProject(request.params.id)) return reply.code(404).send({ message: "Project not found" });
+  try {
+    const input = await normalizeProjectInput(request.body);
+    return database.updateProject(request.params.id, input);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return reply.code(400).send({ message });
+  }
+});
+
+app.get("/api/tasks", async () => database.listTasks());
+
+app.get<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => {
+  const task = database.getTaskDetails(request.params.id);
+  return task ?? reply.code(404).send({ message: "Task not found" });
+});
+
+app.post<{ Body: CreateTaskInput }>("/api/tasks", async (request, reply) => {
+  const { projectId, description, title } = request.body ?? {};
+  if (!projectId || !description?.trim()) {
+    return reply.code(400).send({ message: "Project and ticket description are required" });
+  }
+  const project = database.getProject(projectId);
+  if (!project) {
+    return reply.code(400).send({ message: "Project not found" });
+  }
+  const agent = isAgentId(request.body.agent) ? request.body.agent : project.defaultAgent;
+  return reply.code(201).send(database.createTask({ projectId, description, title, agent }));
+});
+
+app.post("/api/tasks/start-all", async () => scheduler.startAll());
+
+app.get("/api/events", async (request, reply) => {
+  reply.hijack();
+  reply.raw.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "Access-Control-Allow-Origin": "*",
+  });
+  const unsubscribe = events.subscribe(reply);
+  const heartbeat = setInterval(() => reply.raw.write(": keepalive\n\n"), 20_000);
+  request.raw.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  });
+});
+
+const webRoot = resolve(moduleDirectory, "../../web/dist");
+try {
+  await access(webRoot);
+  await app.register(fastifyStatic, { root: webRoot });
+  app.setNotFoundHandler((request, reply) => {
+    if (request.url.startsWith("/api/")) return reply.code(404).send({ message: "Not found" });
+    return reply.sendFile("index.html");
+  });
+} catch {
+  // Vite serves the UI during development.
+}
+
+const port = Number(process.env.PORT ?? (process.env.NODE_ENV === "production" ? 4050 : 4051));
+await app.listen({ port, host: process.env.HOST ?? "127.0.0.1" });
+
+function isAgentId(value: unknown): value is AgentId {
+  return value === "codex" || value === "claude";
+}
+
+async function normalizeProjectInput(input: CreateProjectInput | UpdateProjectInput | undefined): Promise<UpdateProjectInput> {
+  const { name, repositories, defaultAgent } = input ?? {} as Partial<UpdateProjectInput>;
+  if (!name?.trim() || !repositories?.length) {
+    throw new Error("Project name and at least one repository are required");
+  }
+  if (!isAgentId(defaultAgent)) throw new Error("Default agent must be Codex or Claude");
+
+  const normalizedRepositories: UpdateProjectInput["repositories"] = [];
+  const paths = new Set<string>();
+  for (const repository of repositories) {
+    if (!repository.name?.trim() || !repository.repositoryPath?.trim() || !repository.baseBranch?.trim()) {
+      throw new Error("Every repository needs a name, local path, and development branch");
+    }
+    if (repository.baseBranch.startsWith("-") || /\s/.test(repository.baseBranch)) {
+      throw new Error(`${repository.name}: development branch is invalid`);
+    }
+    const normalizedPath = await realpath(repository.repositoryPath.trim());
+    if (paths.has(normalizedPath)) throw new Error(`${repository.name}: repository path is already in this project`);
+    paths.add(normalizedPath);
+    await requireSuccess("git", ["rev-parse", "--show-toplevel"], { cwd: normalizedPath });
+    await requireSuccess("git", ["check-ref-format", "--branch", repository.baseBranch.trim()], { cwd: normalizedPath });
+    const remote = await requireSuccess("git", ["remote", "get-url", "origin"], { cwd: normalizedPath });
+    const provider = Object.values(gitProviders).find((item) => item.detect(remote.stdout.trim()));
+    if (!provider) throw new Error(`${repository.name}: origin is not recognized as GitHub, Azure Repos, or GitLab`);
+    normalizedRepositories.push({
+      id: repository.id,
+      name: repository.name.trim(),
+      repositoryPath: normalizedPath,
+      baseBranch: repository.baseBranch.trim(),
+      provider: provider.id,
+    });
+  }
+  return { name: name.trim(), defaultAgent, repositories: normalizedRepositories };
+}
