@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Accordion,
@@ -15,10 +15,12 @@ import type { AgentPhase, Task } from "@devoly/shared";
 import { api } from "../api";
 import { StatusBadge } from "./StatusBadge";
 import { EditTaskDialog } from "./EditTaskDialog";
+import { LiveSession } from "./LiveSession";
 
 export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [editOpen, setEditOpen] = useState(false);
+  const [expandedPhase, setExpandedPhase] = useState<AgentPhase | null>(null);
   const { data: task, isLoading } = useQuery({
     queryKey: ["task", taskId],
     queryFn: () => api.task(taskId!),
@@ -39,11 +41,14 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
       onClose();
     },
   });
+  const visiblePhases = task ? phasesFor(task.action) : [];
+  const runningPhase = task?.executions.find((execution) => execution.status === "running" && visiblePhases.includes(execution.phase))?.phase;
 
-  const sessionOutput = (phase: AgentPhase) => task?.logs
-    .filter((log) => log.phase === phase)
-    .map((log) => log.message)
-    .join("") ?? "Session has not started.";
+  useEffect(() => {
+    if (!task) return;
+    if (runningPhase) setExpandedPhase(runningPhase);
+    else if (visiblePhases.length === 1) setExpandedPhase(visiblePhases[0]!);
+  }, [task?.id, task?.action, runningPhase]);
 
   return (
     <Drawer anchor="right" open={Boolean(taskId)} onClose={onClose} PaperProps={{ sx: { width: { xs: "100%", sm: 620 } } }}>
@@ -109,14 +114,23 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
           </div>
 
           <Typography variant="h6" sx={{ mt: 3, mb: 1 }}>Sessions</Typography>
-          {phasesFor(task.action).map((phase) => (
-            <Accordion key={phase} disableGutters>
+          {visiblePhases.map((phase) => (
+            <Accordion
+              key={phase}
+              disableGutters
+              expanded={expandedPhase === phase}
+              onChange={(_, expanded) => setExpandedPhase(expanded ? phase : null)}
+            >
               <AccordionSummary expandIcon={<span>⌄</span>}>
                 <span className="session-title">{phaseLabel(phase, task.action)}</span>
                 <span className="session-state">{task.executions.find((item) => item.phase === phase)?.status ?? "waiting"}</span>
               </AccordionSummary>
               <AccordionDetails>
-                <pre className="terminal-output">{sessionOutput(phase)}</pre>
+                <LiveSession
+                  phase={phase}
+                  execution={task.executions.filter((item) => item.phase === phase).at(-1)}
+                  logs={task.logs}
+                />
               </AccordionDetails>
             </Accordion>
           ))}

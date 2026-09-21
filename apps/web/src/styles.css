@@ -59,6 +59,30 @@ a { color: #8eb0f8; text-decoration: none; }
 .session-title { text-transform: capitalize; font-weight: 600; }
 .session-state { color: #9299a2; font-size: 12px; margin-left: auto; margin-right: 12px; }
 .terminal-output { margin: 0; padding: 12px; max-height: 330px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #0c0f11; border: 1px solid #262b30; border-radius: 5px; color: #bfc5cc; font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.live-session { border: 1px solid #292f35; border-radius: 6px; overflow: hidden; background: #101316; }
+.live-session-toolbar { min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid #292f35; color: #a5acb5; font-size: 11px; text-transform: capitalize; }
+.live-session-toolbar span:last-child { margin-left: auto; color: #6f7780; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: #68717b; }
+.live-dot.is-running { background: #7aa2f7; box-shadow: 0 0 0 3px rgba(122, 162, 247, .12); }
+.live-session-events { max-height: 390px; overflow: auto; padding: 5px 0; }
+.session-event { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 9px; padding: 7px 10px; align-items: start; }
+.session-event:hover { background: #15191d; }
+.session-event time { color: #606873; font-size: 10px; padding-top: 2px; }
+.event-marker { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; background: #6f7780; }
+.event-running { background: #7aa2f7; }
+.event-success { background: #72bd8d; }
+.event-error { background: #d9836c; }
+.event-agent { background: #a78bda; }
+.event-file { background: #d0a65a; }
+.event-title { color: #c8cdd3; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.event-command { color: #b5c8a9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.event-detail { margin-top: 5px; color: #7f8892; font-size: 11px; }
+.event-detail summary, .raw-session > summary { cursor: pointer; user-select: none; }
+.event-detail pre { max-height: 190px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 4px; background: #0a0d0f; color: #aeb5bc; white-space: pre-wrap; overflow-wrap: anywhere; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.session-empty { padding: 22px 12px; color: #727b85; font-size: 12px; text-align: center; }
+.raw-session { border-top: 1px solid #292f35; color: #747d87; font-size: 11px; }
+.raw-session > summary { padding: 9px 10px; }
+.raw-session .terminal-output { border: 0; border-top: 1px solid #242a30; border-radius: 0; }
 
 .task-editor { display: flex; flex-direction: column; gap: 10px; border: 1px solid #2b3036; border-radius: 7px; padding: 10px 12px 12px; }
 .task-editor-heading { display: flex; align-items: center; justify-content: space-between; min-height: 24px; }
