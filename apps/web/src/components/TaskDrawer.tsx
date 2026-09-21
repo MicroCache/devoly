@@ -41,6 +41,14 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
       onClose();
     },
   });
+  const restart = useMutation({
+    mutationFn: () => api.restartTask(taskId!),
+    onSuccess: async () => {
+      queryClient.removeQueries({ queryKey: ["task", taskId] });
+      await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      onClose();
+    },
+  });
   const visiblePhases = task ? phasesFor(task.action) : [];
   const runningPhase = task?.executions.find((execution) => execution.status === "running" && visiblePhases.includes(execution.phase))?.phase;
 
@@ -65,7 +73,8 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
             </div>
             <Stack direction="row" spacing={0.5}>
               {task.status === "queued" && task.startedAt === null && <Button color="inherit" onClick={() => setEditOpen(true)}>Edit</Button>}
-              {task.status === "queued" && task.startedAt === null && <Button color="error" onClick={() => remove.mutate()} disabled={remove.isPending}>Delete</Button>}
+              {(task.status === "needs_attention" || task.status === "failed") && <Button onClick={() => restart.mutate()} disabled={restart.isPending}>Restart</Button>}
+              {canDelete(task) && <Button color="error" onClick={() => remove.mutate()} disabled={remove.isPending}>Delete</Button>}
               <Button color="inherit" onClick={onClose}>Close</Button>
             </Stack>
           </Stack>
@@ -78,8 +87,8 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
             )}
           </Stack>
 
-          {(task.error || remove.error || convert.error) && (
-            <Box className="attention-message">{task.error ?? remove.error?.message ?? convert.error?.message}</Box>
+          {(task.error || remove.error || restart.error || convert.error) && (
+            <Box className="attention-message">{remove.error?.message ?? restart.error?.message ?? convert.error?.message ?? task.error}</Box>
           )}
 
           <dl className="detail-grid">
@@ -139,6 +148,11 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
       )}
     </Drawer>
   );
+}
+
+function canDelete(task: Task): boolean {
+  const running = ["preparing", "implementing", "investigating", "creating_pr", "reviewing"].includes(task.status);
+  return !running && !(task.status === "queued" && task.startedAt !== null);
 }
 
 function phasesFor(action: Task["action"]): AgentPhase[] {

@@ -1,5 +1,6 @@
-import { access, mkdir, realpath } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { access, mkdir, realpath, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
@@ -9,7 +10,7 @@ import { AppDatabase } from "./db/database.js";
 import { EventBus } from "./events.js";
 import { TaskScheduler } from "./orchestration/scheduler.js";
 import { TaskRunner } from "./orchestration/task-runner.js";
-import { requireSuccess } from "./processes/command.js";
+import { requireSuccess, runCommand } from "./processes/command.js";
 import { CodexAgentProvider } from "./providers/codex.js";
 import { ClaudeAgentProvider } from "./providers/claude.js";
 import { GitHubProvider } from "./providers/github.js";
@@ -143,10 +144,27 @@ app.put<{ Params: { id: string }; Body: UpdateTaskInput }>("/api/tasks/:id", asy
 app.delete<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => {
   const existing = database.getTask(request.params.id);
   if (!existing) return reply.code(404).send({ message: "Task not found" });
-  if (existing.status !== "queued" || existing.startedAt !== null || !database.deleteQueuedTask(request.params.id)) {
-    return reply.code(409).send({ message: "Only tasks that have not been started can be deleted" });
+  const activeStatuses = ["preparing", "implementing", "investigating", "creating_pr", "reviewing"];
+  if (activeStatuses.includes(existing.status) || (existing.status === "queued" && existing.startedAt !== null)) {
+    return reply.code(409).send({ message: "Running or scheduled work cannot be deleted" });
   }
+  await cleanupTaskWorkspace(existing.id);
+  database.deleteTask(request.params.id);
   return { deleted: true };
+});
+
+app.post<{ Params: { id: string } }>("/api/tasks/:id/restart", async (request, reply) => {
+  const existing = database.getTask(request.params.id);
+  if (!existing) return reply.code(404).send({ message: "Task not found" });
+  if (existing.status !== "needs_attention" && existing.status !== "failed") {
+    return reply.code(409).send({ message: "Only work that needs attention can be restarted" });
+  }
+  await cleanupTaskWorkspace(existing.id);
+  const restarted = database.restartTask(request.params.id);
+  if (!restarted || !scheduler.start(restarted.id)) {
+    return reply.code(409).send({ message: "Work could not be restarted" });
+  }
+  return reply.code(201).send(restarted);
 });
 
 app.post<{ Params: { id: string } }>("/api/tasks/:id/convert-to-implementation", async (request, reply) => {
@@ -245,6 +263,53 @@ function isAgentId(value: unknown): value is AgentId {
 
 const reasoningEfforts = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]);
 const taskActions = new Set<TaskAction>(["implement", "investigate", "review"]);
+
+async function cleanupTaskWorkspace(taskId: string): Promise<void> {
+  const task = database.getTaskDetails(taskId);
+  if (!task) return;
+  const project = database.getProject(task.projectId);
+  if (!project) return;
+
+  for (const run of task.repositoryRuns) {
+    const repository = project.repositories.find((candidate) => candidate.id === run.projectRepositoryId);
+    if (!repository) continue;
+    try {
+      const removed = await runCommand("git", ["worktree", "remove", "--force", run.worktreePath], {
+        cwd: repository.repositoryPath,
+      });
+      if (removed.exitCode !== 0) {
+        app.log.warn({ taskId, repository: repository.name, error: removed.stderr.trim() }, "Could not unregister task worktree");
+      }
+    } catch (error) {
+      app.log.warn({ taskId, repository: repository.name, error }, "Could not unregister task worktree");
+    }
+  }
+
+  if (task.worktreePath && isManagedTaskWorkspace(task.worktreePath)) {
+    try {
+      await rm(task.worktreePath, { recursive: true, force: true });
+    } catch (error) {
+      app.log.warn({ taskId, workspace: task.worktreePath, error }, "Could not remove task workspace");
+    }
+  }
+  for (const repository of project.repositories) {
+    try {
+      const pruned = await runCommand("git", ["worktree", "prune"], { cwd: repository.repositoryPath });
+      if (pruned.exitCode !== 0) {
+        app.log.warn({ taskId, repository: repository.name, error: pruned.stderr.trim() }, "Could not prune task worktrees");
+      }
+    } catch (error) {
+      app.log.warn({ taskId, repository: repository.name, error }, "Could not prune task worktrees");
+    }
+  }
+}
+
+function isManagedTaskWorkspace(path: string): boolean {
+  const managedRoot = resolve(homedir(), ".devoly", "tasks");
+  const candidate = resolve(path);
+  const childPath = relative(managedRoot, candidate);
+  return childPath !== "" && childPath !== ".." && !childPath.startsWith(`..${sep}`) && !isAbsolute(childPath);
+}
 
 async function normalizeTaskInput(input: CreateTaskInput, defaultAgent: AgentId): Promise<CreateTaskInput> {
   const agent = isAgentId(input.agent) ? input.agent : defaultAgent;

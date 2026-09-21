@@ -23,4 +23,16 @@ describe("TaskScheduler", () => {
     releases.get("two")?.();
     releases.get("three")?.();
   });
+
+  it("starts one restarted task immediately", () => {
+    const database = {
+      lockQueuedTask: vi.fn(() => true),
+    } as unknown as AppDatabase;
+    const run = vi.fn(() => new Promise<void>(() => undefined));
+    const scheduler = new TaskScheduler(database, { run } as unknown as TaskRunner, 1);
+
+    expect(scheduler.start("restarted")).toBe(true);
+    expect(database.lockQueuedTask).toHaveBeenCalledWith("restarted");
+    expect(run).toHaveBeenCalledWith("restarted");
+  });
 });

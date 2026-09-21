@@ -155,6 +155,74 @@ describe("queued task changes", () => {
   });
 });
 
+describe("terminal task actions", () => {
+  it("deletes a completed task and all of its stored activity", () => {
+    const database = new AppDatabase(":memory:");
+    const project = database.createProject({
+      name: "Completed",
+      defaultAgent: "codex",
+      repositories: [{ name: "App", repositoryPath: "/repos/completed", baseBranch: "main", provider: "github" }],
+    });
+    const task = database.createTask({ projectId: project.id, description: "DONE-1 Complete", agent: "codex" });
+    database.createTaskRepositoryRun(task.id, project.repositories[0]!, "devoly/done-1", "/worktrees/done-1");
+    const execution = database.startExecution(task.id, "implementation", null, null);
+    database.addLog({ taskId: task.id, executionId: execution.id, phase: "implementation", stream: "stdout", message: "done" });
+    database.finishExecution(execution.id, 0);
+    database.updateTask(task.id, { status: "ready" });
+
+    expect(database.deleteTask(task.id)).toBe(true);
+    expect(database.getTaskDetails(task.id)).toBeUndefined();
+    expect(database.deleteTask(task.id)).toBe(false);
+  });
+
+  it("replaces work needing attention with a clean queued attempt", () => {
+    const database = new AppDatabase(":memory:");
+    const project = database.createProject({
+      name: "Retry",
+      defaultAgent: "claude",
+      repositories: [{ name: "App", repositoryPath: "/repos/retry", baseBranch: "develop", provider: "gitlab" }],
+    });
+    const task = database.createTask({
+      projectId: project.id,
+      title: "Retry this work",
+      description: "RETRY-1 Try again",
+      agent: "claude",
+      model: "opus",
+      reasoningEffort: "high",
+    });
+    database.createTaskRepositoryRun(task.id, project.repositories[0]!, "devoly/retry-1", "/worktrees/retry-1");
+    const execution = database.startExecution(task.id, "implementation", "opus", "high");
+    database.addLog({ taskId: task.id, executionId: execution.id, phase: "implementation", stream: "stderr", message: "failed" });
+    database.finishExecution(execution.id, 1);
+    database.updateTask(task.id, {
+      status: "needs_attention",
+      branch: "devoly/retry-1",
+      worktreePath: "/worktrees/retry-1",
+      pullRequestUrl: "https://example.test/pr/1",
+      error: "failed",
+    });
+
+    const restarted = database.restartTask(task.id)!;
+
+    expect(database.getTask(task.id)).toBeUndefined();
+    expect(restarted).toMatchObject({
+      title: "Retry this work",
+      description: "RETRY-1 Try again",
+      agent: "claude",
+      model: "opus",
+      reasoningEffort: "high",
+      status: "queued",
+      branch: null,
+      worktreePath: null,
+      pullRequestUrl: null,
+      error: null,
+      startedAt: null,
+    });
+    expect(restarted.id).not.toBe(task.id);
+    expect(database.getTaskDetails(restarted.id)).toMatchObject({ executions: [], logs: [], repositoryRuns: [] });
+  });
+});
+
 describe("run history", () => {
   it("returns runs in cursor pages and excludes queued work", () => {
     const database = new AppDatabase(":memory:");

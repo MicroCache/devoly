@@ -14,13 +14,23 @@ export class TaskScheduler {
 
   startAll(): { queued: number; running: number } {
     for (const task of this.database.getQueuedTasks()) {
-      if (!this.scheduled.has(task.id) && this.database.lockQueuedTask(task.id)) {
-        this.scheduled.add(task.id);
-        this.pending.push(task.id);
-      }
+      this.schedule(task.id);
     }
     this.pump();
     return { queued: this.pending.length, running: this.running };
+  }
+
+  start(taskId: string): boolean {
+    const scheduled = this.schedule(taskId);
+    this.pump();
+    return scheduled;
+  }
+
+  private schedule(taskId: string): boolean {
+    if (this.scheduled.has(taskId) || !this.database.lockQueuedTask(taskId)) return false;
+    this.scheduled.add(taskId);
+    this.pending.push(taskId);
+    return true;
   }
 
   private pump(): void {

@@ -359,6 +359,36 @@ export class AppDatabase {
     return this.db.delete(tasks).where(and(eq(tasks.id, id), eq(tasks.status, "queued"), isNull(tasks.startedAt))).run().changes > 0;
   }
 
+  deleteTask(id: string): boolean {
+    if (!this.getTask(id)) return false;
+    this.sqlite.transaction(() => this.deleteTaskRecords(id))();
+    return true;
+  }
+
+  restartTask(id: string): Task | undefined {
+    const source = this.db.select().from(tasks).where(eq(tasks.id, id)).get();
+    if (!source || (source.status !== "needs_attention" && source.status !== "failed")) return undefined;
+
+    const now = new Date().toISOString();
+    const replacement: TaskRow = {
+      ...source,
+      id: nanoid(),
+      status: "queued",
+      branch: null,
+      worktreePath: null,
+      pullRequestUrl: null,
+      error: null,
+      startedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.sqlite.transaction(() => {
+      this.deleteTaskRecords(id);
+      this.db.insert(tasks).values(replacement).run();
+    })();
+    return this.getTask(replacement.id);
+  }
+
   updateTask(id: string, values: Partial<Pick<TaskRow, "status" | "branch" | "worktreePath" | "pullRequestUrl" | "error">>): Task {
     this.db.update(tasks).set({ ...values, updatedAt: new Date().toISOString() }).where(eq(tasks.id, id)).run();
     const task = this.getTask(id);
@@ -426,6 +456,13 @@ export class AppDatabase {
     const createdAt = new Date().toISOString();
     const result = this.db.insert(taskLogs).values({ ...input, createdAt }).run();
     return { ...input, id: Number(result.lastInsertRowid), createdAt };
+  }
+
+  private deleteTaskRecords(id: string): void {
+    this.db.delete(taskLogs).where(eq(taskLogs.taskId, id)).run();
+    this.db.delete(agentExecutions).where(eq(agentExecutions.taskId, id)).run();
+    this.db.delete(taskRepositories).where(eq(taskRepositories.taskId, id)).run();
+    this.db.delete(tasks).where(eq(tasks.id, id)).run();
   }
 
   getTaskDetails(id: string): TaskDetails | undefined {

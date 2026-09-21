@@ -26,10 +26,26 @@ export function WorkPage() {
   });
   const remove = useMutation({
     mutationFn: api.deleteTask,
+    onMutate: async (taskId) => {
+      await queryClient.cancelQueries({ queryKey: ["tasks"] });
+      const previous = queryClient.getQueryData<Task[]>(["tasks"]);
+      queryClient.setQueryData<Task[]>(["tasks"], (current) => current?.filter((task) => task.id !== taskId));
+      if (selectedTask === taskId) setSelectedTask(null);
+      return { previous };
+    },
+    onError: (_error, _taskId, context) => queryClient.setQueryData(["tasks"], context?.previous),
     onSuccess: async (_, taskId) => {
       queryClient.removeQueries({ queryKey: ["task", taskId] });
-      await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["tasks"] }),
+  });
+  const restart = useMutation({
+    mutationFn: api.restartTask,
+    onSuccess: async (restarted, taskId) => {
+      queryClient.removeQueries({ queryKey: ["task", taskId] });
+      queryClient.setQueryData<Task[]>(["tasks"], (current) => [restarted, ...(current ?? []).filter((task) => task.id !== taskId)]);
       if (selectedTask === taskId) setSelectedTask(null);
+      await queryClient.invalidateQueries({ queryKey: ["tasks"] });
     },
   });
   const grouped = useMemo(() => groups.map((group) => ({
@@ -55,6 +71,7 @@ export function WorkPage() {
       {error && <Alert severity="error">{error.message}</Alert>}
       {start.error && <Alert severity="error">{start.error.message}</Alert>}
       {remove.error && <Alert severity="error">{remove.error.message}</Alert>}
+      {restart.error && <Alert severity="error">{restart.error.message}</Alert>}
       {isLoading && <div className="center"><CircularProgress size={24} /></div>}
       {!isLoading && tasks.length === 0 && (
         <div className="empty-state">
@@ -71,8 +88,10 @@ export function WorkPage() {
                 key={task.id}
                 task={task}
                 deleting={remove.isPending && remove.variables === task.id}
+                restarting={restart.isPending && restart.variables === task.id}
                 onOpen={() => setSelectedTask(task.id)}
-                onDelete={task.status === "queued" && task.startedAt === null ? () => remove.mutate(task.id) : undefined}
+                onDelete={canDelete(task) ? () => remove.mutate(task.id) : undefined}
+                onRestart={canRestart(task) ? () => restart.mutate(task.id) : undefined}
               />
             ))}
           </div>
@@ -83,4 +102,13 @@ export function WorkPage() {
       <TaskDrawer taskId={selectedTask} onClose={() => setSelectedTask(null)} />
     </main>
   );
+}
+
+function canDelete(task: Task): boolean {
+  const running = ["preparing", "implementing", "investigating", "creating_pr", "reviewing"].includes(task.status);
+  return !running && !(task.status === "queued" && task.startedAt !== null);
+}
+
+function canRestart(task: Task): boolean {
+  return task.status === "needs_attention" || task.status === "failed";
 }
