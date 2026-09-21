@@ -34,6 +34,60 @@ DEVOLY_REPOSITORIES_ROOT=/Volumes/Code pnpm docker:up
 
 Devoly executes Git and the selected coding agent inside that mounted local directory. Commits, branches, pushes, and PRs/MRs therefore operate on your real repository and its configured `origin`.
 
+## Mobile access with Tailscale
+
+Devoly can remain on your computer while a phone acts as its remote interface. Codex or Claude still runs on the computer against its local repositories; the phone only opens the Devoly web UI. No cloud deployment is required.
+
+1. Start Devoly on the computer:
+
+   ```bash
+   pnpm docker:up -d
+   ```
+
+2. Install [Tailscale](https://tailscale.com/download) on the computer and phone, then sign in to the same tailnet on both devices.
+
+3. On the computer, publish Devoly's local port privately to the tailnet:
+
+   ```bash
+   tailscale serve --bg 4050
+   ```
+
+4. Open the HTTPS URL printed by Tailscale on the phone. It resembles:
+
+   ```text
+   https://your-computer.your-tailnet.ts.net
+   ```
+
+The phone may use Wi-Fi or mobile data; it does not need to be on the same local network as the computer. The computer must remain powered on, awake, online, and running Docker, Devoly, and Tailscale. On macOS, this command keeps the computer awake until it is stopped with `Ctrl+C`:
+
+```bash
+caffeinate -dims
+```
+
+Inspect or remove the Tailscale Serve configuration with:
+
+```bash
+tailscale serve status
+tailscale serve reset
+```
+
+### Security
+
+Devoly can execute coding agents and modify configured repositories, and it does not currently provide its own user login. Do not expose port `4050` through router port forwarding or `tailscale funnel`. Use Tailscale Serve, enable MFA and [device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval), and allow only trusted users and devices into the tailnet.
+
+Docker Compose currently publishes Devoly to the local network. To make it reachable only from the computer itself and through Tailscale Serve, change the port mapping in `compose.yaml` to:
+
+```yaml
+ports:
+  - "127.0.0.1:4050:4050"
+```
+
+Then recreate the container:
+
+```bash
+docker compose up --build -d
+```
+
 ## Requirements
 
 - Node.js 22 or newer

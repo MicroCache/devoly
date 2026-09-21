@@ -9,7 +9,7 @@ services:
     security_opt:
       - seccomp:unconfined
     ports:
-      - "4050:4050"
+      - "127.0.0.1:4050:4050"
     volumes:
       - devoly-data:/data
       # Preserve absolute host paths so a repository path pasted into Devoly

@@ -33,15 +33,23 @@ interface TaskDraft {
   reasoningEffort: ReasoningEffort | "";
 }
 
+interface ModelPreference {
+  model: string;
+  reasoningEffort: ReasoningEffort | "";
+}
+
+const preferenceKey = "devoly.task-model-preferences.v1";
+const reasoningEfforts = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]);
+
 function createDraft(project?: Project): TaskDraft {
+  const agent = project?.defaultAgent ?? "codex";
   return {
     id: crypto.randomUUID(),
     projectId: project?.id ?? "",
     description: "",
-    agent: project?.defaultAgent ?? "codex",
+    agent,
     action: "implement",
-    model: "",
-    reasoningEffort: "",
+    ...loadPreference(agent),
   };
 }
 
@@ -58,12 +66,17 @@ export function AddTaskDialog({ open, onClose }: Props) {
 
   useEffect(() => {
     if (!projects[0]) return;
-    setDrafts((current) => current.map((draft) => draft.projectId ? draft : {
-      ...draft,
-      projectId: projects[0].id,
-      agent: projects[0].defaultAgent,
+    setDrafts((current) => current.map((draft) => {
+      if (draft.projectId) return draft;
+      const agent = projects[0].defaultAgent;
+      return { ...draft, projectId: projects[0].id, agent, ...loadPreference(agent) };
     }));
   }, [projects]);
+
+  useEffect(() => {
+    if (!modelCatalogs) return;
+    setDrafts((current) => current.map((draft) => sanitizePreference(draft, modelCatalogs[draft.agent].models)));
+  }, [modelCatalogs]);
 
   const close = () => {
     setDrafts([createDraft(projects[0])]);
@@ -93,7 +106,23 @@ export function AddTaskDialog({ open, onClose }: Props) {
 
   const changeProject = (draft: TaskDraft, projectId: string) => {
     const project = projects.find((item) => item.id === projectId);
-    updateDraft(draft.id, { projectId, agent: project?.defaultAgent ?? draft.agent, model: "", reasoningEffort: "" });
+    const agent = project?.defaultAgent ?? draft.agent;
+    updateDraft(draft.id, { projectId, agent, ...loadPreference(agent) });
+  };
+
+  const changeAgent = (draft: TaskDraft, agent: AgentId) => {
+    updateDraft(draft.id, { agent, ...loadPreference(agent) });
+  };
+
+  const changeModel = (draft: TaskDraft, model: string) => {
+    const preference = { model, reasoningEffort: "" as const };
+    savePreference(draft.agent, preference);
+    updateDraft(draft.id, preference);
+  };
+
+  const changeEffort = (draft: TaskDraft, reasoningEffort: ReasoningEffort | "") => {
+    savePreference(draft.agent, { model: draft.model, reasoningEffort });
+    updateDraft(draft.id, { reasoningEffort });
   };
 
   const addDraft = () => {
@@ -147,22 +176,18 @@ export function AddTaskDialog({ open, onClose }: Props) {
                   </FormControl>
                   <FormControl size="small" required>
                     <InputLabel>Agent</InputLabel>
-                    <Select value={draft.agent} label="Agent" onChange={(event) => updateDraft(draft.id, {
-                      agent: event.target.value as AgentId,
-                      model: "",
-                      reasoningEffort: "",
-                    })}>
+                    <Select value={draft.agent} label="Agent" onChange={(event) => changeAgent(draft, event.target.value as AgentId)}>
                       <MenuItem value="codex">Codex</MenuItem>
                       <MenuItem value="claude">Claude</MenuItem>
                     </Select>
                   </FormControl>
                   <FormControl size="small">
                     <InputLabel>Model</InputLabel>
-                    <Select value={draft.model} label="Model" onChange={(event) => updateDraft(draft.id, {
-                      model: event.target.value,
-                      reasoningEffort: "",
-                    })}>
+                    <Select value={draft.model} label="Model" onChange={(event) => changeModel(draft, event.target.value)}>
                       <MenuItem value="">Default</MenuItem>
+                      {draft.model && !(modelCatalogs?.[draft.agent].models ?? []).some((model) => model.id === draft.model) && (
+                        <MenuItem value={draft.model}>{draft.model}</MenuItem>
+                      )}
                       {(modelCatalogs?.[draft.agent].models ?? []).map((model) => (
                         <MenuItem key={model.id} value={model.id}>{model.name}</MenuItem>
                       ))}
@@ -173,9 +198,12 @@ export function AddTaskDialog({ open, onClose }: Props) {
                     <Select
                       value={draft.reasoningEffort}
                       label="Effort"
-                      onChange={(event) => updateDraft(draft.id, { reasoningEffort: event.target.value as ReasoningEffort | "" })}
+                      onChange={(event) => changeEffort(draft, event.target.value as ReasoningEffort | "")}
                     >
                       <MenuItem value="">Default</MenuItem>
+                      {draft.reasoningEffort && !effortsFor(draft, modelCatalogs?.[draft.agent].models ?? []).includes(draft.reasoningEffort) && (
+                        <MenuItem value={draft.reasoningEffort}>{formatEffort(draft.reasoningEffort)}</MenuItem>
+                      )}
                       {effortsFor(draft, modelCatalogs?.[draft.agent].models ?? []).map((effort) => (
                         <MenuItem key={effort} value={effort}>{formatEffort(effort)}</MenuItem>
                       ))}
@@ -212,6 +240,45 @@ export function AddTaskDialog({ open, onClose }: Props) {
       </form>
     </Dialog>
   );
+}
+
+function loadPreferences(): Partial<Record<AgentId, ModelPreference>> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(preferenceKey) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries((["codex", "claude"] as const).flatMap((agent) => {
+      const value = parsed[agent];
+      if (!value || typeof value !== "object") return [];
+      const model = "model" in value && typeof value.model === "string" ? value.model : "";
+      const effort = "reasoningEffort" in value && typeof value.reasoningEffort === "string" && reasoningEfforts.has(value.reasoningEffort as ReasoningEffort)
+        ? value.reasoningEffort as ReasoningEffort
+        : "";
+      return [[agent, { model, reasoningEffort: effort }]];
+    }));
+  } catch {
+    return {};
+  }
+}
+
+function loadPreference(agent: AgentId): ModelPreference {
+  return loadPreferences()[agent] ?? { model: "", reasoningEffort: "" };
+}
+
+function savePreference(agent: AgentId, preference: ModelPreference): void {
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify({ ...loadPreferences(), [agent]: preference }));
+  } catch {
+    // Browser storage can be unavailable; the current dialog still keeps the selection.
+  }
+}
+
+function sanitizePreference(draft: TaskDraft, models: NonNullable<Awaited<ReturnType<typeof api.agentModels>>>[AgentId]["models"]): TaskDraft {
+  if (models.length === 0) return draft;
+  const selectedModel = draft.model ? models.find((model) => model.id === draft.model) : models.find((model) => model.isDefault);
+  if (draft.model && !selectedModel) return { ...draft, model: "", reasoningEffort: "" };
+  if (draft.reasoningEffort && !selectedModel?.supportedEfforts.includes(draft.reasoningEffort)) {
+    return { ...draft, reasoningEffort: "" };
+  }
+  return draft;
 }
 
 function effortsFor(draft: TaskDraft, models: NonNullable<Awaited<ReturnType<typeof api.agentModels>>>[AgentId]["models"]): ReasoningEffort[] {
