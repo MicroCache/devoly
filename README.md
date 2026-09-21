@@ -22,7 +22,9 @@ pnpm build
 pnpm start
 ```
 
-The production server exposes the UI and API together at <http://localhost:4050>. To use Docker on macOS, run `pnpm docker:up`; this mounts the repositories, agent credentials, and available provider CLI configuration, then passes the Git author identity to the container without storing another set of credentials.
+The production server exposes the UI and API together at <http://localhost:4050>. To use Docker on macOS, run `pnpm docker:up`; this mounts the repositories, agent credentials, and available provider CLI configuration. Commits use each repository's existing Git `user.name` and `user.email` configuration.
+
+Compose grants `SYS_ADMIN` and relaxes its outer seccomp profile because Codex creates a nested Bubblewrap namespace for every command. Devoly still invokes Codex with `read-only` for Investigate/Review and `workspace-write` for Implement; it does not use Codex's unrestricted execution mode.
 
 Repositories under your home directory work without configuration. If repositories live elsewhere, set their common root before starting Compose while preserving the real absolute path:
 
@@ -43,7 +45,7 @@ Devoly creates grouped task workspaces under `~/.devoly/tasks` and never edits t
 
 Authenticate the agent CLI before selecting it. Use `codex login` for Codex or `claude auth login` for Claude. For Dockerized Claude, expose either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` to `pnpm docker:up` when the host login is stored only in the macOS keychain.
 
-For Docker, GitHub credentials are forwarded through `GH_TOKEN` when the host `gh` session is available. Azure and GitLab CLI configuration directories are mounted; use `AZURE_DEVOPS_EXT_PAT` for HTTPS Azure Git pushes and `GITLAB_TOKEN` when the host GitLab login is not portable into the container. SSH configuration is mounted read-only. The image includes `gh`, `az`, the Azure DevOps extension, and `glab`.
+For Docker, GitHub credentials are forwarded through `GH_TOKEN` when the host `gh` session is available. Azure and GitLab CLI configuration directories are mounted. Azure HTTPS Git uses `AZURE_DEVOPS_EXT_PAT` when supplied, otherwise it obtains a short-lived Azure DevOps token from the mounted `az` login. For self-hosted GitLab, either authenticate the mounted CLI with `docker compose exec devoly glab auth login --hostname git.example.com`, or start with `GITLAB_HOST=git.example.com GITLAB_TOKEN=... pnpm docker:up`. SSH configuration is mounted read-only. The image includes `gh`, the current Microsoft-packaged `az`, the Azure DevOps extension, and `glab`.
 
 ## License
 

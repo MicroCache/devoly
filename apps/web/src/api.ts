@@ -1,4 +1,4 @@
-import type { AgentId, AgentModelCatalog, CreateProjectInput, CreateTaskInput, CreateTasksInput, Project, Task, TaskDetails, UpdateProjectInput, UpdateTaskInput } from "@devoly/shared";
+import type { AgentId, AgentModelCatalog, CreateProjectInput, CreateTaskInput, CreateTasksInput, Project, RunsPage, Task, TaskDetails, UpdateProjectInput, UpdateTaskInput } from "@devoly/shared";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -16,7 +16,9 @@ export const api = {
   projects: () => request<Project[]>("/projects"),
   createProject: (input: CreateProjectInput) => request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }),
   updateProject: (id: string, input: UpdateProjectInput) => request<Project>(`/projects/${id}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteProject: (id: string) => request<{ deleted: true }>(`/projects/${id}`, { method: "DELETE" }),
   tasks: () => request<Task[]>("/tasks"),
+  runs: (cursor?: string | null) => request<RunsPage>(`/runs?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   agentModels: () => request<Record<AgentId, AgentModelCatalog>>("/agents/models"),
   task: (id: string) => request<TaskDetails>(`/tasks/${id}`),
   createTask: (input: CreateTaskInput) => request<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }),

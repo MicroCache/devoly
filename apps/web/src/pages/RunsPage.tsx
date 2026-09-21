@@ -1,14 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { Typography } from "@mui/material";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Alert, Button, CircularProgress, Typography } from "@mui/material";
 import { api } from "../api";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function RunsPage() {
-  const { data: tasks = [] } = useQuery({ queryKey: ["tasks"], queryFn: api.tasks });
-  const runs = tasks.filter((task) => task.status !== "queued");
+  const query = useInfiniteQuery({
+    queryKey: ["runs"],
+    queryFn: ({ pageParam }) => api.runs(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const runs = query.data?.pages.flatMap((page) => page.runs) ?? [];
   return (
     <main className="page">
       <div className="page-heading"><div><Typography variant="h5">Runs</Typography><Typography color="text.secondary">Execution history</Typography></div></div>
+      {query.error && <Alert severity="error">{query.error.message}</Alert>}
+      {query.isLoading && <div className="center"><CircularProgress size={24} /></div>}
       <div className="runs-table">
         <div className="runs-head"><span>Task</span><span>Project</span><span>Result</span><span>PR</span><span>Date</span></div>
         {runs.map((task) => (
@@ -21,6 +28,14 @@ export function RunsPage() {
           </div>
         ))}
       </div>
+      {!query.isLoading && runs.length === 0 && <div className="empty-state"><Typography>No runs yet.</Typography></div>}
+      {query.hasNextPage && (
+        <div className="load-more">
+          <Button variant="outlined" disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
+            {query.isFetchingNextPage ? "Loading…" : "Load more"}
+          </Button>
+        </div>
+      )}
     </main>
   );
 }

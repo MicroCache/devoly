@@ -11,16 +11,4 @@ if [ -z "${GH_TOKEN:-}" ]; then
   fi
 fi
 
-if [ -z "${GIT_AUTHOR_NAME:-}" ] || [ -z "${GIT_AUTHOR_EMAIL:-}" ]; then
-  git_identity="$(git var GIT_AUTHOR_IDENT)"
-  GIT_AUTHOR_NAME="${git_identity%% <*}"
-  identity_email="${git_identity#*<}"
-  GIT_AUTHOR_EMAIL="${identity_email%%>*}"
-  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
-fi
-
-GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-$GIT_AUTHOR_NAME}"
-GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-$GIT_AUTHOR_EMAIL}"
-export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
-
 exec docker compose up --build "$@"

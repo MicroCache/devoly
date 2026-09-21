@@ -15,10 +15,14 @@ export interface RunCommandOptions {
 
 export function runCommand(command: string, args: readonly string[], options: RunCommandOptions): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    for (const key of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) {
+      delete env[key];
+    }
     const child = spawn(command, [...args], {
       cwd: options.cwd,
       shell: false,
-      env: process.env,
+      env,
       stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
     let stdout = "";

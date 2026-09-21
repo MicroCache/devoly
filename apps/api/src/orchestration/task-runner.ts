@@ -35,10 +35,10 @@ export class TaskRunner {
       const agentStatus = await agent.checkAvailability();
       if (!agentStatus.available) throw new Error(`${agent.name} is unavailable: ${agentStatus.detail}`);
       if (task.action === "implement") {
-        for (const providerId of new Set(project.repositories.map((repository) => repository.provider))) {
-          const provider = this.gitProviders[providerId];
-          if (!provider) throw new Error(`Git provider ${providerId} is not configured`);
-          const providerStatus = await provider.checkAuthentication();
+        for (const repository of project.repositories) {
+          const provider = this.gitProviders[repository.provider];
+          if (!provider) throw new Error(`Git provider ${repository.provider} is not configured`);
+          const providerStatus = await provider.checkAuthentication(repository);
           if (!providerStatus.available) throw new Error(`${provider.name} is unavailable: ${providerStatus.detail}`);
         }
       }
@@ -55,7 +55,10 @@ export class TaskRunner {
           ? await this.git.prepareReadOnlyWorktree(repository, worktreePath)
           : await this.git.prepareWorktree(repository, task, worktreePath);
         repositoryRuns.push(this.database.createTaskRepositoryRun(task.id, repository, worktree.branch, worktree.path));
-        this.systemLog(taskId, `${repository.name} worktree ready from ${repository.baseBranch}`);
+        const dependencyDetail = worktree.reusedDependencies?.length
+          ? `; reused ${worktree.reusedDependencies.join(", ")} from the local repository`
+          : "";
+        this.systemLog(taskId, `${repository.name} worktree ready from ${repository.baseBranch}${dependencyDetail}`);
       }
       const firstRun = repositoryRuns[0];
       task = this.updateTask(taskId, { branch: firstRun.branch, worktreePath: taskWorkspace });

@@ -19,9 +19,8 @@ export class TaskScheduler {
         this.pending.push(task.id);
       }
     }
-    const result = { queued: this.pending.length, running: this.running };
     this.pump();
-    return result;
+    return { queued: this.pending.length, running: this.running };
   }
 
   private pump(): void {

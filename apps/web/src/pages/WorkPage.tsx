@@ -24,6 +24,14 @@ export function WorkPage() {
     mutationFn: api.startAll,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tasks"] }),
   });
+  const remove = useMutation({
+    mutationFn: api.deleteTask,
+    onSuccess: async (_, taskId) => {
+      queryClient.removeQueries({ queryKey: ["task", taskId] });
+      await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      if (selectedTask === taskId) setSelectedTask(null);
+    },
+  });
   const grouped = useMemo(() => groups.map((group) => ({
     ...group,
     tasks: tasks.filter((task) => group.statuses.includes(task.status)),
@@ -46,6 +54,7 @@ export function WorkPage() {
 
       {error && <Alert severity="error">{error.message}</Alert>}
       {start.error && <Alert severity="error">{start.error.message}</Alert>}
+      {remove.error && <Alert severity="error">{remove.error.message}</Alert>}
       {isLoading && <div className="center"><CircularProgress size={24} /></div>}
       {!isLoading && tasks.length === 0 && (
         <div className="empty-state">
@@ -57,7 +66,15 @@ export function WorkPage() {
         <section className="task-group" key={group.title}>
           <div className="group-title"><span>{group.title}</span><span>{group.tasks.length}</span></div>
           <div className="task-list">
-            {group.tasks.map((task: Task) => <TaskRow key={task.id} task={task} onOpen={() => setSelectedTask(task.id)} />)}
+            {group.tasks.map((task: Task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                deleting={remove.isPending && remove.variables === task.id}
+                onOpen={() => setSelectedTask(task.id)}
+                onDelete={task.status === "queued" && task.startedAt === null ? () => remove.mutate(task.id) : undefined}
+              />
+            ))}
           </div>
         </section>
       ))}

@@ -154,3 +154,71 @@ describe("queued task changes", () => {
     expect(database.deleteQueuedTask(scheduled.id)).toBe(false);
   });
 });
+
+describe("run history", () => {
+  it("returns runs in cursor pages and excludes queued work", () => {
+    const database = new AppDatabase(":memory:");
+    const project = database.createProject({
+      name: "History",
+      defaultAgent: "codex",
+      repositories: [{ name: "App", repositoryPath: "/repos/history-app", baseBranch: "main", provider: "github" }],
+    });
+    const tasks = database.createTasks({ tasks: Array.from({ length: 25 }, (_, index) => ({
+      projectId: project.id,
+      description: `RUN-${index + 1} History task`,
+      agent: "codex" as const,
+    })) });
+    for (const task of tasks) database.updateTask(task.id, { status: "ready" });
+    database.createTask({ projectId: project.id, description: "QUEUE-1 Not a run", agent: "codex" });
+
+    const first = database.listRuns();
+    expect(first.runs).toHaveLength(20);
+    expect(first.nextCursor).not.toBeNull();
+    const second = database.listRuns(20, first.nextCursor!);
+    expect(second.runs).toHaveLength(5);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.runs, ...second.runs].map((task) => task.id)).size).toBe(25);
+    expect([...first.runs, ...second.runs].some((task) => task.title.startsWith("QUEUE-1"))).toBe(false);
+  });
+});
+
+describe("project deletion", () => {
+  it("removes project metadata and history without affecting other projects", () => {
+    const database = new AppDatabase(":memory:");
+    const project = database.createProject({
+      name: "Disposable",
+      defaultAgent: "codex",
+      repositories: [{ name: "App", repositoryPath: "/repos/disposable", baseBranch: "main", provider: "github" }],
+    });
+    const retained = database.createProject({
+      name: "Retained",
+      defaultAgent: "claude",
+      repositories: [{ name: "App", repositoryPath: "/repos/retained", baseBranch: "main", provider: "gitlab" }],
+    });
+    const task = database.createTask({ projectId: project.id, description: "DELETE-1 Finished", agent: "codex" });
+    database.createTaskRepositoryRun(task.id, project.repositories[0]!, "devoly/delete-1", "/worktrees/delete-1");
+    const execution = database.startExecution(task.id, "implementation", null, null);
+    database.addLog({ taskId: task.id, executionId: execution.id, phase: "implementation", stream: "stdout", message: "done" });
+    database.finishExecution(execution.id, 0);
+    database.updateTask(task.id, { status: "ready" });
+
+    expect(database.deleteProject(project.id)).toBe(true);
+    expect(database.getProject(project.id)).toBeUndefined();
+    expect(database.getTask(task.id)).toBeUndefined();
+    expect(database.getProject(retained.id)?.name).toBe("Retained");
+  });
+
+  it("refuses to delete a project while a task is running or scheduled", () => {
+    const database = new AppDatabase(":memory:");
+    const project = database.createProject({
+      name: "Active",
+      defaultAgent: "codex",
+      repositories: [{ name: "App", repositoryPath: "/repos/active", baseBranch: "main", provider: "github" }],
+    });
+    const task = database.createTask({ projectId: project.id, description: "ACTIVE-1 Running", agent: "codex" });
+    database.lockQueuedTask(task.id);
+
+    expect(() => database.deleteProject(project.id)).toThrow("running or scheduled task");
+    expect(database.getProject(project.id)).toBeDefined();
+  });
+});

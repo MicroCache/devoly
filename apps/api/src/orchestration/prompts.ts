@@ -3,7 +3,9 @@ import type { Project, Task, TaskRepositoryRun } from "@devoly/shared";
 const sharedInstructions = `
 Work autonomously and keep changes focused on this ticket.
 Read the repository instructions and understand the existing architecture before changing code.
-Do not modify unrelated files or add dependencies unless they are necessary.
+Do not modify unrelated files or add dependencies.
+Dependencies from the configured local repositories have already been reused when available.
+Do not run package or dependency installation commands. If a required dependency is unavailable, report it instead of installing it.
 Run the relevant tests and build before finishing.
 Do not commit, push, create a pull request, or modify Git branches; Devoly handles Git operations.
 Never access credentials or production systems.
@@ -12,6 +14,7 @@ Never access credentials or production systems.
 const readOnlyInstructions = `
 This is a strictly read-only task. Do not create, edit, move, or delete files and do not modify Git state.
 You may inspect the repositories, search code and history, and run commands that do not alter repository contents.
+Do not run package or dependency installation commands. Use the dependencies already available in the worktrees.
 Do not commit, push, create pull requests, or access credentials or production systems.
 Follow repository instructions and base conclusions on concrete evidence from the code.
 `;

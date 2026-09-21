@@ -2,6 +2,12 @@ services:
   devoly:
     build: .
     init: true
+    # Codex uses bubblewrap to enforce its read-only/workspace-write sandbox.
+    # Docker's default capability and seccomp sets block the namespace setup.
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
     ports:
       - "4050:4050"
     volumes:
@@ -23,12 +29,9 @@ services:
       GH_TOKEN: ${GH_TOKEN:-}
       AZURE_DEVOPS_EXT_PAT: ${AZURE_DEVOPS_EXT_PAT:-}
       GITLAB_TOKEN: ${GITLAB_TOKEN:-}
+      GITLAB_HOST: ${GITLAB_HOST:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      GIT_AUTHOR_NAME: ${GIT_AUTHOR_NAME:-}
-      GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-}
-      GIT_COMMITTER_NAME: ${GIT_COMMITTER_NAME:-}
-      GIT_COMMITTER_EMAIL: ${GIT_COMMITTER_EMAIL:-}
 
 volumes:
   devoly-data:

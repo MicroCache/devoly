@@ -4,6 +4,7 @@ import type { ProviderStatus } from "./agent.js";
 export interface PreparedWorktree {
   path: string;
   branch: string;
+  reusedDependencies?: string[];
 }
 
 export interface CreatePullRequestInput {
@@ -23,7 +24,7 @@ export interface GitWorkspace {
 export interface GitProvider {
   readonly id: GitProviderId;
   readonly name: string;
-  detect(remoteUrl: string): boolean;
-  checkAuthentication(): Promise<ProviderStatus>;
+  detect(remoteUrl: string, repositoryPath?: string): boolean | Promise<boolean>;
+  checkAuthentication(repository?: ProjectRepository): Promise<ProviderStatus>;
   createPullRequest(input: CreatePullRequestInput): Promise<string>;
 }

@@ -1,5 +1,5 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { lstat, mkdir, readdir, symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { ProjectRepository, Task } from "@devoly/shared";
 import { requireSuccess, runCommand } from "../processes/command.js";
 import type { GitWorkspace, PreparedWorktree } from "./git.js";
@@ -23,7 +23,8 @@ export class NativeGitWorkspace implements GitWorkspace {
       ["worktree", "add", "-b", branch, worktreePath, `origin/${repository.baseBranch}`],
       { cwd: repository.repositoryPath },
     );
-    return { path: worktreePath, branch };
+    const reusedDependencies = await reuseRepositoryDependencies(repository.repositoryPath, worktreePath);
+    return { path: worktreePath, branch, reusedDependencies };
   }
 
   async prepareReadOnlyWorktree(repository: ProjectRepository, worktreePath: string): Promise<PreparedWorktree> {
@@ -38,7 +39,8 @@ export class NativeGitWorkspace implements GitWorkspace {
       ["worktree", "add", "--detach", worktreePath, sourceRef],
       { cwd: repository.repositoryPath },
     );
-    return { path: worktreePath, branch: repository.baseBranch };
+    const reusedDependencies = await reuseRepositoryDependencies(repository.repositoryPath, worktreePath);
+    return { path: worktreePath, branch: repository.baseBranch, reusedDependencies };
   }
 
   async hasChanges(worktreePath: string): Promise<boolean> {
@@ -52,5 +54,48 @@ export class NativeGitWorkspace implements GitWorkspace {
     await requireSuccess("git", ["commit", "-m", message], { cwd: worktreePath });
     await requireSuccess("git", ["push", "--set-upstream", "origin", branch], { cwd: worktreePath });
     return true;
+  }
+}
+
+const reusableDependencyDirectories = ["node_modules", ".venv", "venv", "vendor"] as const;
+const volatileNodeDirectories = new Set([".cache", ".vite", ".vite-temp"]);
+
+async function reuseRepositoryDependencies(repositoryPath: string, worktreePath: string): Promise<string[]> {
+  const reused: string[] = [];
+  for (const directory of reusableDependencyDirectories) {
+    const source = join(repositoryPath, directory);
+    const destination = join(worktreePath, directory);
+    if (!(await exists(source)) || await exists(destination) || !(await isIgnored(worktreePath, directory))) continue;
+
+    if (directory === "node_modules") {
+      await createNodeModulesOverlay(source, destination);
+    } else {
+      await symlink(source, destination);
+    }
+    reused.push(directory);
+  }
+  return reused;
+}
+
+async function createNodeModulesOverlay(source: string, destination: string): Promise<void> {
+  await mkdir(destination, { recursive: true });
+  const entries = await readdir(source, { withFileTypes: true });
+  await Promise.all(entries
+    .filter((entry) => !volatileNodeDirectories.has(entry.name))
+    .map((entry) => symlink(join(source, entry.name), join(destination, entry.name))));
+}
+
+async function isIgnored(worktreePath: string, relativePath: string): Promise<boolean> {
+  const result = await runCommand("git", ["check-ignore", "--quiet", "--", relativePath], { cwd: worktreePath });
+  return result.exitCode === 0;
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }

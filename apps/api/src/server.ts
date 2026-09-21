@@ -88,7 +88,29 @@ app.put<{ Params: { id: string }; Body: UpdateProjectInput }>("/api/projects/:id
   }
 });
 
+app.delete<{ Params: { id: string } }>("/api/projects/:id", async (request, reply) => {
+  if (!database.getProject(request.params.id)) return reply.code(404).send({ message: "Project not found" });
+  try {
+    database.deleteProject(request.params.id);
+    return { deleted: true };
+  } catch (error) {
+    return reply.code(409).send({ message: error instanceof Error ? error.message : String(error) });
+  }
+});
+
 app.get("/api/tasks", async () => database.listTasks());
+
+app.get<{ Querystring: { cursor?: string; limit?: string } }>("/api/runs", async (request, reply) => {
+  const requestedLimit = request.query.limit === undefined ? 20 : Number(request.query.limit);
+  if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) {
+    return reply.code(400).send({ message: "Run page size must be between 1 and 100" });
+  }
+  try {
+    return database.listRuns(requestedLimit, request.query.cursor);
+  } catch (error) {
+    return reply.code(400).send({ message: error instanceof Error ? error.message : String(error) });
+  }
+});
 
 app.get<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => {
   const task = database.getTaskDetails(request.params.id);
@@ -275,7 +297,13 @@ async function normalizeProjectInput(input: CreateProjectInput | UpdateProjectIn
     await requireSuccess("git", ["rev-parse", "--show-toplevel"], { cwd: normalizedPath });
     await requireSuccess("git", ["check-ref-format", "--branch", repository.baseBranch.trim()], { cwd: normalizedPath });
     const remote = await requireSuccess("git", ["remote", "get-url", "origin"], { cwd: normalizedPath });
-    const provider = Object.values(gitProviders).find((item) => item.detect(remote.stdout.trim()));
+    let provider: GitProvider | undefined;
+    for (const candidate of Object.values(gitProviders)) {
+      if (await candidate.detect(remote.stdout.trim(), normalizedPath)) {
+        provider = candidate;
+        break;
+      }
+    }
     if (!provider) throw new Error(`${repository.name}: origin is not recognized as GitHub, Azure Repos, or GitLab`);
     normalizedRepositories.push({
       id: repository.id,

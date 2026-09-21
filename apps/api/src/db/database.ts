@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type {
   AgentId,
@@ -11,6 +11,7 @@ import type {
   CreateTasksInput,
   Project,
   ProjectRepository,
+  RunsPage,
   Task,
   TaskDetails,
   TaskLog,
@@ -235,6 +236,30 @@ export class AppDatabase {
     return this.getProject(id)!;
   }
 
+  deleteProject(id: string): boolean {
+    const project = this.getProject(id);
+    if (!project) return false;
+    const projectTasks = this.db.select({ id: tasks.id, status: tasks.status, startedAt: tasks.startedAt })
+      .from(tasks).where(eq(tasks.projectId, id)).all();
+    const activeStatuses: TaskStatus[] = ["preparing", "implementing", "investigating", "creating_pr", "reviewing"];
+    const activeTask = projectTasks.find((task) => activeStatuses.includes(task.status)
+      || (task.status === "queued" && task.startedAt !== null));
+    if (activeTask) throw new Error("This project has a running or scheduled task and cannot be deleted yet");
+
+    const taskIds = projectTasks.map((task) => task.id);
+    this.sqlite.transaction(() => {
+      if (taskIds.length > 0) {
+        this.db.delete(taskLogs).where(inArray(taskLogs.taskId, taskIds)).run();
+        this.db.delete(agentExecutions).where(inArray(agentExecutions.taskId, taskIds)).run();
+        this.db.delete(taskRepositories).where(inArray(taskRepositories.taskId, taskIds)).run();
+        this.db.delete(tasks).where(inArray(tasks.id, taskIds)).run();
+      }
+      this.db.delete(projectRepositories).where(eq(projectRepositories.projectId, id)).run();
+      this.db.delete(projects).where(eq(projects.id, id)).run();
+    })();
+    return true;
+  }
+
   listTasks(): Task[] {
     const rows = this.db
       .select({ task: tasks, projectName: projects.name })
@@ -243,6 +268,33 @@ export class AppDatabase {
       .orderBy(desc(tasks.createdAt))
       .all();
     return rows.map(({ task, projectName }) => this.toTask(task, projectName));
+  }
+
+  listRuns(limit = 20, cursor?: string): RunsPage {
+    const cursorTask = cursor
+      ? this.db.select({ id: tasks.id, createdAt: tasks.createdAt }).from(tasks).where(eq(tasks.id, cursor)).get()
+      : undefined;
+    if (cursor && !cursorTask) throw new Error("Run cursor was not found");
+    const beforeCursor = cursorTask
+      ? or(
+        lt(tasks.createdAt, cursorTask.createdAt),
+        and(eq(tasks.createdAt, cursorTask.createdAt), lt(tasks.id, cursorTask.id)),
+      )
+      : undefined;
+    const rows = this.db
+      .select({ task: tasks, projectName: projects.name })
+      .from(tasks)
+      .innerJoin(projects, eq(tasks.projectId, projects.id))
+      .where(beforeCursor ? and(ne(tasks.status, "queued"), beforeCursor) : ne(tasks.status, "queued"))
+      .orderBy(desc(tasks.createdAt), desc(tasks.id))
+      .limit(limit + 1)
+      .all();
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    return {
+      runs: pageRows.map(({ task, projectName }) => this.toTask(task, projectName)),
+      nextCursor: hasMore ? pageRows.at(-1)?.task.id ?? null : null,
+    };
   }
 
   getTask(id: string): Task | undefined {

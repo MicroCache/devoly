@@ -21,7 +21,7 @@ export class AzureReposProvider implements GitProvider {
     try {
       const args = process.env.AZURE_DEVOPS_EXT_PAT
         ? ["extension", "show", "--name", "azure-devops", "--output", "none"]
-        : ["account", "show", "--output", "none"];
+        : ["account", "get-access-token", "--resource", "499b84ac-1321-427f-aa17-267ca6975798", "--output", "none"];
       const result = await runCommand("az", args, { cwd: process.cwd() });
       return { available: result.exitCode === 0, detail: result.exitCode === 0 ? "Authenticated" : result.stderr.trim() || "Not authenticated" };
     } catch (error) {

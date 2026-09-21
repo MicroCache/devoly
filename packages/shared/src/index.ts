@@ -98,6 +98,11 @@ export interface TaskDetails extends Task {
   repositoryRuns: TaskRepositoryRun[];
 }
 
+export interface RunsPage {
+  runs: Task[];
+  nextCursor: string | null;
+}
+
 export interface CreateProjectInput {
   name: string;
   defaultAgent: AgentId;

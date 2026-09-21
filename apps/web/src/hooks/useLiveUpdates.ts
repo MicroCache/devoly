@@ -12,6 +12,7 @@ export function useLiveUpdates(): void {
       if (payload.type === "task.updated") {
         queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks?.map((task) => task.id === payload.task.id ? payload.task : task));
         queryClient.setQueryData<TaskDetails>(["task", payload.task.id], (task) => task ? { ...task, ...payload.task } : task);
+        void queryClient.invalidateQueries({ queryKey: ["runs"] });
         return;
       }
       queryClient.setQueryData<TaskDetails>(["task", payload.log.taskId], (task) => {
