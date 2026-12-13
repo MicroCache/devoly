@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "5 20 * * 1,4"
+      timezone: "Europe/Zagreb"
+    open-pull-requests-limit: 1
