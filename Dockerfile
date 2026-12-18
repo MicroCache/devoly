@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -10,7 +10,7 @@ COPY apps apps
 COPY packages packages
 RUN pnpm build
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 ARG TARGETARCH
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git gh azure-cli python3-azext-devops openssh-client ca-certificates curl \
